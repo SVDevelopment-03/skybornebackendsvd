@@ -10,7 +10,10 @@ import {
   formatAmountForStripe,
 } from "../../../config/currencyConfig";
 import { convertUsingDB } from "../../../services/dbCurrencyService";
-import { resolvePlanPrice } from "../../../services/planPricing.service";
+import {
+  resolvePlanPrice,
+  resolvePlanStripeProductId,
+} from "../../../services/planPricing.service";
 
 dotenv.config();
 
@@ -357,21 +360,35 @@ export class StripeService {
         }
       }
 
-      const sessionCreateParams = {
-        payment_method_types: ["card" as const],
-        mode: "subscription" as const,
+      // Attach the charge to the plan's own Stripe product (created from the
+      // admin, see planStripeSync.service). Previously every checkout created a
+      // brand-new Stripe product via product_data, which produced duplicates.
+      // Amount and currency are unchanged. Plans not linked yet keep the old way.
+      const linkedProductId = await resolvePlanStripeProductId(plan).catch(
+        () => null,
+      );
+
+      const buildSessionParams = (
+        productId: string | null,
+      ): Stripe.Checkout.SessionCreateParams => ({
+        payment_method_types: ["card"],
+        mode: "subscription",
         line_items: [
           {
             price_data: {
               currency: localCurrency, // ✅ CHANGED: Use local currency instead of original
-              product_data: {
-                name: `${plan.charAt(0).toUpperCase() + plan.slice(1)} Plan`,
-                description: `${plan} - ${billingType === "yearly" ? "Annual" : "Monthly"} Subscription`,
-              },
+              ...(productId
+                ? { product: productId }
+                : {
+                    product_data: {
+                      name: `${plan.charAt(0).toUpperCase() + plan.slice(1)} Plan`,
+                      description: `${plan} - ${billingType === "yearly" ? "Annual" : "Monthly"} Subscription`,
+                    },
+                  }),
               unit_amount: stripeAmount, // ✅ CHANGED: Use converted amount
               recurring: {
                 interval: billingInterval,
-                interval_count: billingType === "yearly" ? 1 : 1,
+                interval_count: 1,
               },
             },
             quantity: 1,
@@ -385,16 +402,30 @@ export class StripeService {
           ? {
               subscription_data: {
                 billing_cycle_anchor: deferredAnchorUnix,
-                proration_behavior: "none" as const,
+                proration_behavior: "none",
               },
             }
           : {}),
-      };
+      });
 
       // Create checkout session with LOCAL CURRENCY
-      const session = await this.stripe.checkout.sessions.create(
-        sessionCreateParams,
-      );
+      let session: Awaited<ReturnType<Stripe["checkout"]["sessions"]["create"]>>;
+      try {
+        session = await this.stripe.checkout.sessions.create(
+          buildSessionParams(linkedProductId),
+        );
+      } catch (error) {
+        if (!linkedProductId) throw error;
+        // Safety net: if the linked product cannot be used for any reason,
+        // fall back to the previous behaviour so members can still pay.
+        console.warn(
+          `⚠️ Checkout with Stripe product ${linkedProductId} failed, using inline product:`,
+          (error as any)?.message || error,
+        );
+        session = await this.stripe.checkout.sessions.create(
+          buildSessionParams(null),
+        );
+      }
 
       // Create payment record with both amounts
       const payment = await Payment.create({
@@ -1301,13 +1332,24 @@ export class StripeService {
       const stripeAmount = formatAmountForStripe(localAmount, existingCurrencyCode);
       const billingInterval = this.getBillingInterval(billingType);
 
-      const newPrice = await stripe.prices.create({
+      // Use the plan's linked Stripe product instead of creating a new
+      // product per upgrade (same amount/currency as before).
+      const linkedProductId = await resolvePlanStripeProductId(plan).catch(
+        () => null,
+      );
+      const buildUpgradePrice = (
+        productId: string | null,
+      ): Stripe.PriceCreateParams => ({
         currency: existingStripeCurrency,
         unit_amount: stripeAmount,
         recurring: { interval: billingInterval, interval_count: 1 },
-        product_data: {
-          name: `${plan.charAt(0).toUpperCase() + plan.slice(1)} Plan`,
-        },
+        ...(productId
+          ? { product: productId }
+          : {
+              product_data: {
+                name: `${plan.charAt(0).toUpperCase() + plan.slice(1)} Plan`,
+              },
+            }),
         metadata: {
           userId,
           subscriptionId,
@@ -1319,6 +1361,18 @@ export class StripeService {
           localAmount: localAmount.toString(),
         },
       });
+
+      let newPrice: Awaited<ReturnType<Stripe["prices"]["create"]>>;
+      try {
+        newPrice = await stripe.prices.create(buildUpgradePrice(linkedProductId));
+      } catch (error) {
+        if (!linkedProductId) throw error;
+        console.warn(
+          `⚠️ Upgrade price on Stripe product ${linkedProductId} failed, using inline product:`,
+          (error as any)?.message || error,
+        );
+        newPrice = await stripe.prices.create(buildUpgradePrice(null));
+      }
 
       const updatedSubscription = await stripe.subscriptions.update(
         subscriptionId,

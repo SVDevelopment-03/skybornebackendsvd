@@ -8,7 +8,9 @@ export default class PlanRepository extends RepositoryAbstract<IPlanDocument> {
   }
 
   async getPublicPlans() {
-    return PlanModel.find({ isActive: true }).sort({ order: 1, createdAt: -1 });
+    return PlanModel.find({ isActive: true })
+      .select("-stripeSyncError -stripeSyncedAt")
+      .sort({ order: 1, createdAt: -1 });
   }
 
   async getAdminPlans(search = "", page = 1, limit = 10) {

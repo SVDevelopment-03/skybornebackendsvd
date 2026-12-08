@@ -43,6 +43,13 @@ export const PlanRoute = [
     roles: ["admin"],
   },
   {
+    path: "/admin/plans/:planId/stripe-sync",
+    request: null,
+    action: PlanController.syncPlanStripe,
+    method: "post",
+    roles: ["admin"],
+  },
+  {
     path: "/admin/plans/:planId",
     request: null,
     action: PlanController.deletePlan,

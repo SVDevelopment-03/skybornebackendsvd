@@ -752,6 +752,31 @@ getRevenueByCountry = async (req: Request, res: Response): Promise<void> => {
       {}
     );
 
+    // Active subscriptions per country: same rule as the dashboard card
+    // (status "active" and end date not passed, or no end date).
+    const now = new Date();
+    const activeSubsByCountry = await User.aggregate([
+      {
+        $match: {
+          onboardingCompleted: true,
+          role: "user",
+          "subscription.status": "active",
+          $or: [
+            { "subscription.endDate": { $gt: now } },
+            { "subscription.endDate": null },
+          ],
+        },
+      },
+      { $group: { _id: "$country", activeSubscriptions: { $sum: 1 } } },
+    ]);
+    const activeSubsMap = activeSubsByCountry.reduce(
+      (map: Record<string, number>, item) => {
+        map[item._id || "N/A"] = item.activeSubscriptions;
+        return map;
+      },
+      {}
+    );
+
     // ✅ Step 2: Get revenue & invoice count per country from payments
     const revenueByCountry = await Payment.aggregate([
       {
@@ -798,8 +823,24 @@ getRevenueByCountry = async (req: Request, res: Response): Promise<void> => {
         count: item.count,
         amount: item.totalAmount,
         activeUsers: activeUsersMap[country] ?? 0, // from User collection directly
+        activeSubscriptions: activeSubsMap[country] ?? 0,
       };
     });
+
+    // Countries with active subscribers but no completed payments yet still
+    // get a row, so the column adds up to the grand total.
+    const listed = new Set(formattedData.map((row) => row.country));
+    for (const [country, subs] of Object.entries(activeSubsMap)) {
+      if (!listed.has(country)) {
+        formattedData.push({
+          country,
+          count: 0,
+          amount: 0,
+          activeUsers: activeUsersMap[country] ?? 0,
+          activeSubscriptions: subs,
+        });
+      }
+    }
 
     // ✅ Grand total activeUsers = sum from User collection (matches dashboard tile)
     const totalActiveUsers = activeUsersByCountry.reduce(
@@ -814,6 +855,10 @@ getRevenueByCountry = async (req: Request, res: Response): Promise<void> => {
         count: formattedData.reduce((sum, row) => sum + row.count, 0),
         amount: grandTotal,
         activeUsers: totalActiveUsers, // ✅ Will now match dashboard tile exactly
+        activeSubscriptions: activeSubsByCountry.reduce(
+          (sum, item) => sum + item.activeSubscriptions,
+          0
+        ),
       },
     };
 

@@ -17,6 +17,10 @@ export interface IPlan {
   isActive: boolean;
   order: number;
   uuid: string;
+  stripeProductId?: string;
+  stripePriceIds?: { monthly?: string; yearly?: string };
+  stripeSyncedAt?: Date;
+  stripeSyncError?: string;
 }
 
 export interface IPlanDocument extends IPlan, Document {}

@@ -2,8 +2,17 @@ import { Request, Response } from "express";
 import PlanServices from "../services/PlanService";
 import { IPlan, IServiceClassCount } from "../interfaces/plan.interface";
 import ServiceModel from "../../ServiceModule/models/Service";
+import { trySyncPlanToStripe } from "../services/planStripeSync.service";
 
 const planService = new PlanServices();
+
+// Stripe mapping fields are managed by the server only.
+const STRIPE_MANAGED_FIELDS = [
+  "stripeProductId",
+  "stripePriceIds",
+  "stripeSyncedAt",
+  "stripeSyncError",
+] as const;
 
 export default class PlanController {
   private static async getServiceTitleMap() {
@@ -264,17 +273,55 @@ export default class PlanController {
       isActive,
     });
 
+    // Create the matching Stripe product/prices. Never blocks plan creation.
+    const stripeSync = await trySyncPlanToStripe(plan as any);
+    const savedPlan = (await planService.getPlanById(String((plan as any)._id))) || plan;
+
     return res.status(201).json({
       success: true,
-      message: "Plan created successfully",
-      data: plan,
+      message: stripeSync.ok
+        ? "Plan created successfully"
+        : `Plan created, but linking it to Stripe failed: ${stripeSync.error}`,
+      data: savedPlan,
+      stripeSync,
+    });
+  }
+
+  static async syncPlanStripe(req: Request, res: Response) {
+    const { planId } = req.params;
+    const plan = await planService.getPlanById(planId);
+    if (!plan) {
+      return res.status(404).json({ success: false, message: "Plan not found" });
+    }
+
+    const stripeSync = await trySyncPlanToStripe(plan as any);
+    const savedPlan = await planService.getPlanById(planId);
+
+    return res.status(stripeSync.ok ? 200 : 502).json({
+      success: stripeSync.ok,
+      message: stripeSync.ok
+        ? stripeSync.skipped
+          ? "Stripe sync is turned off (STRIPE_PLAN_SYNC=off)"
+          : "Plan linked to Stripe"
+        : `Linking to Stripe failed: ${stripeSync.error}`,
+      data: savedPlan,
+      stripeSync,
     });
   }
 
   static async updatePlan(req: Request, res: Response) {
     const { planId } = req.params;
     const payload = req.body as Partial<IPlan>;
+    for (const field of STRIPE_MANAGED_FIELDS) {
+      delete (payload as Record<string, unknown>)[field];
+    }
     const existingPlan = await planService.getPlanById(planId);
+    if (!existingPlan) {
+      return res.status(404).json({
+        success: false,
+        message: "Plan not found",
+      });
+    }
 
     if (payload.name && payload.name.trim()) {
       const duplicatePlan = await planService.findByName(
@@ -387,10 +434,18 @@ export default class PlanController {
 
     const updatedPlan = await planService.updatePlan(planId, payload);
 
+    // Keep the Stripe product/prices in step (name, description, price).
+    // Reuses the same Stripe product; never creates a duplicate.
+    const stripeSync = await trySyncPlanToStripe(updatedPlan as any);
+    const savedPlan = (await planService.getPlanById(planId)) || updatedPlan;
+
     return res.status(200).json({
       success: true,
-      message: "Plan updated successfully",
-      data: updatedPlan,
+      message: stripeSync.ok
+        ? "Plan updated successfully"
+        : `Plan updated, but updating Stripe failed: ${stripeSync.error}`,
+      data: savedPlan,
+      stripeSync,
     });
   }
 

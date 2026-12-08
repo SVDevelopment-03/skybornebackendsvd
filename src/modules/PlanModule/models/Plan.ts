@@ -78,6 +78,31 @@ const PlanSchema = new Schema<IPlanDocument>(
       type: Number,
       default: 1,
     },
+
+    // Stripe mapping: one Stripe product per plan (product id is derived
+    // from the plan _id, so Stripe itself rejects a duplicate).
+    stripeProductId: {
+      type: String,
+      default: undefined,
+      index: true,
+    },
+
+    // Catalogue prices (USD) on that product. Replaced, never duplicated,
+    // when the plan price changes; the old price is archived.
+    stripePriceIds: {
+      monthly: { type: String, default: undefined },
+      yearly: { type: String, default: undefined },
+    },
+
+    stripeSyncedAt: {
+      type: Date,
+      default: undefined,
+    },
+
+    stripeSyncError: {
+      type: String,
+      default: "",
+    },
   },
   { timestamps: true }
 );

@@ -123,3 +123,28 @@ export async function resolvePlanPrice(
   }
   return billingType === "yearly" ? Number((monthlyPrice * 12).toFixed(2)) : monthlyPrice;
 }
+
+/**
+ * Stripe product linked to a plan (see PlanModule/services/planStripeSync.service.ts).
+ * Uses the same plan lookup as resolvePlanMonthlyPrice, so the product always
+ * belongs to the plan whose price is being charged. Returns null when the plan
+ * is not linked yet; callers then keep the previous behaviour.
+ */
+export async function resolvePlanStripeProductId(planKey: string): Promise<string | null> {
+  const normalizedPlanKey = String(planKey || "").trim();
+  if (!normalizedPlanKey) {
+    return null;
+  }
+
+  let plan = await findPlanByKey(normalizedPlanKey);
+  if (!plan) {
+    plan = await findPlanByBestMatch(normalizedPlanKey);
+  }
+  if (!plan?._id) {
+    return null;
+  }
+
+  const linked = await PlanModel.findById(plan._id).lean().select("stripeProductId");
+  const productId = String((linked as any)?.stripeProductId || "").trim();
+  return productId || null;
+}
