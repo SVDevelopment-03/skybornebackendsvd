@@ -101,6 +101,48 @@ const getMeetingServiceTitlesForPlan = (plan?: string): string[] => {
   return getServiceTitlesForDisabledZumbaPlan(plan);
 };
 
+// The member's current region from their country (the active region-history
+// window first, then the country's own region), or "" when it can't be found.
+const resolveUserRegionName = async (user: any): Promise<string> => {
+  const countryCode = String(user?.countryCode || "").trim().toUpperCase();
+  if (!countryCode) return "";
+
+  const country = await (countryModel as any)
+    .findOne({ code: countryCode })
+    .select("_id region")
+    .populate("region", "name")
+    .lean();
+  if (!country?._id) return "";
+
+  const activeWindow = await (countryRegionHistoryModel as any)
+    .findOne({ country: country._id, toDate: null })
+    .sort({ fromDate: -1 })
+    .populate("region", "name")
+    .lean();
+
+  const fromHistory =
+    activeWindow?.region && typeof activeWindow.region === "object"
+      ? String(activeWindow.region.name || "").trim()
+      : "";
+  const fromCountry =
+    country?.region && typeof country.region === "object"
+      ? String(country.region.name || "").trim()
+      : "";
+  return fromHistory || fromCountry;
+};
+
+// Members only see classes that run live for their own region. Admins and
+// trainers see every region. If a member's region can't be resolved, no
+// region filter is added (same as before this filter existed).
+const buildMemberRegionFilter = async (
+  user: any,
+): Promise<{ liveRegion?: string }> => {
+  const role = String(user?.role || "").toLowerCase();
+  if (role === "admin" || role === "trainer") return {};
+  const regionName = await resolveUserRegionName(user);
+  return regionName ? { liveRegion: regionName } : {};
+};
+
 const migrateLegacyMeetingUserIfNeeded = async (user: any) => {
   if (!user) return user;
 
@@ -1063,20 +1105,8 @@ static async GetUpcomingMeetings(req: Request, res: Response) {
       effectiveRole === "admin" || effectiveRole === "trainer";
     const now = new Date();
     const sixtyMinutesAgo = new Date(now.getTime() - 60 * 60 * 1000);
-	    // ✅ Region validation - only required for regular users
-	    if (!isAdminOrTrainer) {
-	      if (!hasValidRegionFilter) {
-	        return res.json({
-	          success: true,
-	          count: 0,
-          totalCount: 0,
-          hasMore: false,
-          meetings: [],
-          userPlan: user.plan,
-          message: "Region not specified or invalid",
-        });
-      }
-    }
+    // Members without a region param are not turned away here: the region is
+    // worked out from their country below, and the param is only a fallback.
 
     const serviceTitles = getMeetingServiceTitlesForPlan(user.plan);
 
@@ -1117,7 +1147,7 @@ static async GetUpcomingMeetings(req: Request, res: Response) {
     if (!isAdminOrTrainer) {
       // Always use current region based on country mapping (ignores stale frontend region param)
       const countryCode = String(user.countryCode || "").trim().toUpperCase();
-      let currentRegionName = normalizedRegion;
+      let currentRegionName = hasValidRegionFilter ? normalizedRegion : "";
 
       if (countryCode) {
         const country = await (countryModel as any)
@@ -1772,7 +1802,7 @@ static async streamMeetingRecording(
 
       // Fetch user with their plan
       const user = await User.findById(userId).select(
-        "plan country countryCode",
+        "plan country countryCode role",
       );
 
       if (!user) {
@@ -1806,6 +1836,7 @@ static async streamMeetingRecording(
       }).select("_id");
 
       const serviceIds = services.map((service) => service._id);
+      const regionFilter = await buildMemberRegionFilter(user);
 
       const meetings = await Meeting.find({
         localTime: {
@@ -1814,6 +1845,7 @@ static async streamMeetingRecording(
         },
         title: { $regex: search, $options: "i" },
         service: { $in: serviceIds },
+        ...regionFilter,
       })
         .sort({ localTime: 1 })
         .populate("service", "title name _id")
@@ -2124,7 +2156,7 @@ static async streamMeetingRecording(
       }
 
       const user = await User.findById(userId).select(
-        "plan country countryCode",
+        "plan country countryCode role",
       );
 
       if (!user) {
@@ -4727,7 +4759,7 @@ static async GetAllTrainerMeetings(req: Request, res: Response) {
 
       // Fetch user with their plan
       const user = await User.findById(userId).select(
-        "plan country countryCode",
+        "plan country countryCode role",
       );
 
       if (!user) {
@@ -4786,9 +4818,11 @@ static async GetAllTrainerMeetings(req: Request, res: Response) {
       const localTimeRange: { $gte?: Date; $lte?: Date } = {};
       if (weekStart) localTimeRange.$gte = weekStart;
       if (weekEnd) localTimeRange.$lte = weekEnd;
+      const regionFilter = await buildMemberRegionFilter(user);
       const meetings = await Meeting.find({
         ...(weekStart || weekEnd ? { localTime: localTimeRange } : {}),
         service: { $in: serviceIds },
+        ...regionFilter,
       })
         .sort({ localTime: 1 })
         .populate("service", "title name _id")
@@ -4858,7 +4892,7 @@ static async GetAllTrainerMeetings(req: Request, res: Response) {
       }
 
       const user = await User.findById(userId).select(
-        "plan country countryCode",
+        "plan country countryCode role",
       );
 
       if (!user) {
@@ -4897,12 +4931,14 @@ static async GetAllTrainerMeetings(req: Request, res: Response) {
       const dayEnd = new Date(dayStart);
       dayEnd.setHours(23, 59, 59, 999);
 
+      const regionFilter = await buildMemberRegionFilter(user);
       const meetings = await Meeting.find({
         localTime: {
           $gte: dayStart,
           $lte: dayEnd,
         },
         service: { $in: serviceIds },
+        ...regionFilter,
       })
         .sort({ localTime: 1 })
         .populate("service", "title name _id")

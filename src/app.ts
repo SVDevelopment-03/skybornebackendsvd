@@ -146,6 +146,21 @@ app.use((req: Request, res: Response, next) => {
 
 
 
+/* Merge repeated slashes in the path ("/api/v1//me" -> "/api/v1/me").
+   Released app builds join a base URL ending in "/" with paths starting with
+   "/", so /me and /countries returned 404 and the app guessed the member's
+   region from the phone's time zone. Only the path changes; the query string
+   is left as is. */
+app.use((req: Request, _res: Response, next) => {
+  const queryStart = req.url.indexOf("?");
+  const path = queryStart === -1 ? req.url : req.url.slice(0, queryStart);
+  if (path.includes("//")) {
+    const query = queryStart === -1 ? "" : req.url.slice(queryStart);
+    req.url = path.replace(/\/{2,}/g, "/") + query;
+  }
+  next();
+});
+
 /* 9. All routes go here */
 const apiVersion = "/api/v1/";
 
